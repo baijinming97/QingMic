@@ -9,11 +9,14 @@ namespace QingMic {
     interface ISpeech : IDisposable { void Audio(byte[] frame); void Finish(); }
     sealed class Session {
         internal const int FrameBytes=640; // PCM16 LE, 16 kHz, mono, 20 ms
-        internal const int MaxFrames=6000;
+        internal const int MaxFrames=5*60*1000/20;
+        internal const int MaxSessionMs=MaxFrames*20+5000;
         readonly IWire wire;
         readonly Func<ISpeech> begin;
         readonly Action<string> update;
         readonly Func<Shortcut,char> shortcut;
+        readonly Stopwatch afterSpeech=new Stopwatch();
+        internal bool JustFinished {get {return afterSpeech.IsRunning && afterSpeech.ElapsedMilliseconds<650;}}
         bool authorized;
         internal Session(IWire wire, Func<ISpeech> begin, Action<string> update, Func<Shortcut,char> shortcut=null) {
             this.wire=wire; this.begin=begin; this.update=update; this.shortcut=shortcut;
@@ -48,7 +51,7 @@ namespace QingMic {
                 update("已连接，按住手机按钮说话");
                 while(true) {
                     wire.Read(flag, speech==null ? 15000 : 2500);
-                    if(speech!=null && duration.ElapsedMilliseconds>125000) {
+                    if(speech!=null && duration.ElapsedMilliseconds>MaxSessionMs) {
                         wire.Reply('T'); return;
                     }
                     switch((char)flag[0]) {
@@ -80,6 +83,7 @@ namespace QingMic {
                             if(speech==null) throw new InvalidDataException();
                             speech.Finish();
                             speech.Dispose(); speech=null;
+                            afterSpeech.Restart();
                             update("已连接，按住手机按钮说话");
                             wire.Reply('D'); break;
                         default: throw new InvalidDataException();

@@ -29,6 +29,17 @@ public final class Home extends Activity implements Link.Events {
     private AlertDialog pinDialog;
     private SharedPreferences prefs;
     private boolean foreground,chooseAfterSettings;
+    private boolean warned;
+    private static final int AMBER=0xFFAA4600;
+    private void warnOnce(){
+        if(warned)return;
+        warned=true;
+        try {
+            Vibrator vibrator=getSystemService(Vibrator.class);
+            if(vibrator!=null && vibrator.hasVibrator())
+                vibrator.vibrate(VibrationEffect.createOneShot(85,VibrationEffect.DEFAULT_AMPLITUDE));
+        }catch(RuntimeException ignored){} // Countdown works even if the phone disallows vibration.
+    }
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private LinearLayout row(boolean vertical) {
         LinearLayout parent=new LinearLayout(this);parent.setGravity(Gravity.CENTER_VERTICAL);
@@ -54,8 +65,11 @@ public final class Home extends Activity implements Link.Events {
         button.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x3305705F),face,null));
         button.setOnClickListener(v->{
             if(current==null || !foreground || !hasWindowFocus())return;
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            current.tap(key);
+            if(current.tap(key)){
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                paste.setEnabled(false);enter.setEnabled(false);
+                hint.setText("正在处理"+key.label+"…");
+            }
         });
         return button;
     }
@@ -192,7 +206,7 @@ public final class Home extends Activity implements Link.Events {
     }
     private void help(){
         new AlertDialog.Builder(this).setTitle("连接电脑")
-            .setMessage("1. 在电脑打开「轻麦」接收端，在系统蓝牙设置中和手机配对。\n\n2. 点「选择电脑」，选中电脑名，首次输入电脑显示的 6 位连接码。\n\n3. 在电脑点一下输入框。手机按住圆键，出现波形后说话，松手结束。单次最多 2 分钟。电脑输入设备选 CABLE Output。\n\n4. 在电脑勾选「允许粘贴和回车」。粘贴使用电脑剪贴板，回车在当前窗口执行 Enter，可能直接发送消息。两个键独立使用。")
+            .setMessage("1. 在电脑打开「轻麦」接收端，在系统蓝牙设置中和手机配对。\n\n2. 点「选择电脑」，选中电脑名，首次输入电脑显示的 6 位连接码。\n\n3. 在电脑点一下输入框。手机按住圆键，出现波形后说话，松手结束。单次最多 5 分钟，剩 30 秒时短振并倒计时。电脑输入设备选 CABLE Output。\n\n4. 在电脑勾选「允许粘贴和回车」。粘贴使用电脑剪贴板，回车在当前窗口执行 Enter，可能直接发送消息。两个键独立使用。")
             .setPositiveButton("知道了",null).show();
     }
     private void connect(BluetoothDevice d){
@@ -238,13 +252,15 @@ public final class Home extends Activity implements Link.Events {
         boolean off=state==Link.State.OFF, live=state==Link.State.LIVE;
         boolean ready=state==Link.State.READY || state==Link.State.DRAINING || state==Link.State.ARMING || state==Link.State.SHORTCUT;
         boolean enabled=state==Link.State.READY;
-        paste.setEnabled(enabled);enter.setEnabled(enabled);
-        paste.setAlpha(enabled?1f:.42f);enter.setAlpha(enabled?1f:.42f);
+        boolean canPaste=enabled || state==Link.State.DRAINING;
+        paste.setEnabled(canPaste);enter.setEnabled(enabled);
+        paste.setAlpha(canPaste?1f:.42f);enter.setAlpha(enabled?1f:.42f);
         title.setText(name(selected));
         status.setText(live?"●  正在收音":ready?"●  蓝牙已连接":off?"蓝牙未连接":"正在连接…");
         status.setTextColor(ready||live?TEAL:MUTED);
         action.setText(off?"选择电脑":"管理连接");action.setEnabled(!live && state!=Link.State.ARMING);
-        hint.setText(note);pad.update(current,state);
+        hint.setTextColor(MUTED);hint.setText(note);pad.update(current,state);
+        if(live)warned=false;
         timer.setTextColor(live?TEAL:off?0xFF82929B:INK);
         timer.setText(off?"– – : – –":"00:00");
         if(live)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -257,7 +273,16 @@ public final class Home extends Activity implements Link.Events {
             if(link!=null) {
                 link.checkDeadline();
                 if(link.phase==Link.State.LIVE) {
-                    long secs=(SystemClock.elapsedRealtime()-link.liveStart)/1000;
+                    long elapsed=SystemClock.elapsedRealtime()-link.liveStart;
+                    long left=Math.max(0,Link.LIMIT_MS-elapsed);
+                    boolean warning=left<=Link.WARNING_MS;
+                    long secs=warning?(left+999)/1000:elapsed/1000;
+                    if(warning){
+                        if(left>0)warnOnce();
+                        timer.setTextColor(AMBER);
+                        hint.setTextColor(AMBER);
+                        hint.setText(left>0?"剩余 "+secs+" 秒，满 5 分钟自动结束":"已满 5 分钟，正在结束收音");
+                    }
                     timer.setText(String.format(Locale.ROOT,"%02d:%02d",secs/60,secs%60));
                 }
             }
@@ -274,7 +299,11 @@ public final class Home extends Activity implements Link.Events {
                 if(d.getAddress().equals(last)){connect(d);break;}
         } catch(SecurityException ignored){}
     }
-    @Override protected void onPause(){pad.release();super.onPause();}
-    @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(!focus && pad!=null)pad.release();}
+    private void stopTouch(){
+        if(pad!=null)pad.release();
+        if(current!=null)current.cancelPending();
+    }
+    @Override protected void onPause(){stopTouch();super.onPause();}
+    @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(!focus)stopTouch();}
     @Override protected void onStop(){foreground=false;ui.removeCallbacks(tick);closeLink();super.onStop();}
 }

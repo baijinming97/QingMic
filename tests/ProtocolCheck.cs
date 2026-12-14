@@ -66,6 +66,29 @@ namespace QingMic {
         }
         static void Main(){
             CheckShortcuts();
+            Confirm(Session.MaxFrames==15000 && Session.MaxSessionMs==305000);
+            Check("B"+new string('A',15000)+"EP","NKRDP",15000,true);
+            Check("B"+new string('A',15001),"NKR",15000,false);
+            var fast=new PasteGuard(false,42);
+            Confirm(fast.Poll(0,true,false,true,42)=='K');
+            var guard=new PasteGuard(true,42);
+            Confirm(guard.Poll(0,true,true,true,42)=='-');
+            Confirm(guard.Poll(130,true,false,false,42)=='-');
+            Confirm(guard.Poll(150,true,false,true,43)=='-');
+            Confirm(guard.Poll(195,true,false,true,43)=='-');
+            Confirm(guard.Poll(215,true,false,true,43)=='K');
+            Confirm(guard.Poll(220,false,false,true,43)=='M');
+            Confirm(guard.Poll(660,true,true,true,43)=='U');
+            Confirm(guard.Poll(660,true,false,false,43)=='C');
+            var post=new Wire(Encoding.ASCII.GetBytes("QYM1BEV"));
+            Session finished=null;
+            int pasted=0;
+            finished=new Session(post,()=>new Output(),delegate{},key=>{
+                Confirm(finished.JustFinished && key==Shortcut.Paste);pasted++;return 'K';
+            });
+            Confirm(finished.Authorize(true,null));
+            try{finished.Run();}catch(EndOfStreamException){}
+            Confirm(post.Replies=="KRDK" && pasted==1);
             Check("PBAAEP","NKPRDP",2,true);
             Check("BA","NKR",1,false);
             Check("BB","NKR",0,false);
@@ -78,7 +101,7 @@ namespace QingMic {
             Confirm(session.Authorize(true,null));
             try{session.Run();}catch(EndOfStreamException){}
             Confirm(trusted.Replies=="KU");
-            Console.WriteLine("PASS: authorization, heartbeat, audio, drain, disconnect, busy, paste, Enter, debounce, partial input.");
+            Console.WriteLine("PASS: pairing, heartbeat, 5-minute limit, overrun, drain, disconnect, single paste, focus, busy, Enter, partial input.");
         }
     }
 }

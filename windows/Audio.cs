@@ -155,6 +155,10 @@ namespace QingMic {
         static readonly ushort[] Scans={0x1D,0x38,0x2A};
         static readonly int[] Modifiers={0x10,0x11,0x12,0x5B,0x5C};
         static bool IsDown(int vk) { return (GetAsyncKeyState(vk)&0x8000)!=0; }
+        internal static bool PasteBusy() {
+            foreach(int vk in Modifiers)if(IsDown(vk))return true;
+            return IsDown(0x56);
+        }
         // Positive virtual key = down, negative = up. Always submit an entire tap in one batch.
         static int SendBatch(int[] events) {
             var inputs=new Input[events.Length];
@@ -215,8 +219,8 @@ namespace QingMic {
             try {
                 if(keys!=null) {
                     keys.Down();
-                    // Let the input method arm its microphone before the first phoneme.
-                    cable.Write(new byte[3840]);
+                    // Arm the IME with silence first. The phone buffers speech during setup.
+                    cable.Write(new byte[16*2*260]);
                 }
             } catch { Dispose(); throw; }
         }

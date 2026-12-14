@@ -7,8 +7,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Windows.Forms;
 
-[assembly:System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly:System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly:System.Reflection.AssemblyFileVersion("1.2.0.0")]
 
 namespace QingMic {
     sealed class Receiver : Form {
@@ -136,12 +136,21 @@ namespace QingMic {
                 });
             } catch(InvalidOperationException) {}
         }
-        char SendShortcut(Radio.Peer peer,Shortcut key) {
+        bool CanUse(Radio.Peer peer) {
+            return !stopping && allowShortcuts && active==peer && approved==peer.Id;
+        }
+        char SendShortcut(Radio.Peer peer,Shortcut key,bool justFinished) {
+            IntPtr target=GetForegroundWindow();
+            uint pid;
+            lock(gate){if(!CanUse(peer))return 'L';}
+            if(target==IntPtr.Zero || GetWindowThreadProcessId(target,out pid)==0 || pid==ownPid)return 'W';
+            if(key==Shortcut.Paste) {
+                char result=PasteGuard.Wait(justFinished,()=>GetForegroundWindow()==target);
+                if(result!='K')return result;
+            }
             lock(gate) {
-                if(stopping || !allowShortcuts || active!=peer || approved!=peer.Id)return 'L';
-                IntPtr target=GetForegroundWindow();
-                uint pid;
-                if(target==IntPtr.Zero || GetWindowThreadProcessId(target,out pid)==0 || pid==ownPid)return 'W';
+                if(!CanUse(peer))return 'L';
+                if(GetForegroundWindow()!=target)return key==Shortcut.Paste?'M':'W';
                 return WeTypeKeys.Tap(key);
             }
         }
@@ -149,8 +158,9 @@ namespace QingMic {
             bool trusted;
             lock(gate) { if(stopping) return; active=peer; trusted=approved==peer.Id; }
             try {
-                var session=new Session(peer,delegate {return new Speech(withKeys ? new WeTypeKeys() : null);},Report,
-                    key=>SendShortcut(peer,key));
+                Session session=null;
+                session=new Session(peer,delegate {return new Speech(withKeys ? new WeTypeKeys() : null);},Report,
+                    key=>SendShortcut(peer,key,withKeys && session.JustFinished));
                 if(!session.Authorize(trusted,delegate(string provided) {
                     lock(gate) {
                         if(provided!=secret || stopping) return false;

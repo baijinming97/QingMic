@@ -24,7 +24,7 @@ namespace QingMic {
             int frames;
             bool finished;
             public void Audio(byte[] b){if(b.Length!=640)throw new Exception("frame size");frames++;}
-            public void Finish(){finished=true;}
+            public void Finish(){System.Threading.Thread.Sleep(480);finished=true;}
             public void Dispose(){Console.WriteLine("FRAMES="+frames+" FINISHED="+finished+" DISPOSED=True");Console.Out.Flush();}
         }
         static void Main() {

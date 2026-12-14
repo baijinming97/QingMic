@@ -15,7 +15,9 @@ import java.util.UUID;
 // A single worker owns all frame writes. UI release/disconnect never needs the stream lock.
 final class Link extends Thread {
     static final UUID SERVICE = UUID.fromString("1b8b5b9e-83e6-460d-a55c-49cc902bdb21");
-    static final int RATE=16000, FRAME=640, MAX_FRAMES=6000;
+    static final int RATE=16000, FRAME=640;
+    static final int LIMIT_MS=300000, WARNING_MS=30000;
+    static final int MAX_FRAMES=LIMIT_MS/20, TAP_TTL_MS=1200;
     enum State { CONNECTING, PIN, READY, SHORTCUT, ARMING, LIVE, DRAINING, OFF }
     enum Shortcut {
         PASTE('V',"粘贴"), ENTER('J',"回车");
@@ -48,6 +50,7 @@ final class Link extends Thread {
     private OutputStream out;
     private String pin;
     private Shortcut pending,previous;
+    private boolean finishing;
     private long requestedAt;
     volatile State phase=State.CONNECTING;
     volatile long lastProgress=SystemClock.elapsedRealtime(), liveStart;
@@ -61,28 +64,45 @@ final class Link extends Thread {
     void submit(String code){synchronized(wake){pin=code; wake.notifyAll();}}
     void press(boolean value) {
         synchronized(wake) {
-            if(value && phase!=State.READY) return;
+            if(value && (phase!=State.READY || pending!=null || stopped)) return;
+            if(!value && held && phase==State.LIVE && !stopped){
+                finishing=true;
+                state(State.DRAINING,"正在结束收音，现在可以点粘贴");
+            }
             held=value; wake.notifyAll();
         }
     }
-    void tap(Shortcut key) {
+    boolean tap(Shortcut key) {
         synchronized(wake) {
             long now=SystemClock.elapsedRealtime();
-            if(stopped || held || phase!=State.READY || (key==previous && now-requestedAt<400)) return;
+            boolean draining=key==Shortcut.PASTE && phase==State.DRAINING;
+            if(stopped || held || (phase!=State.READY && !draining) || pending!=null ||
+                    (key==previous && now-requestedAt<400))return false;
             pending=previous=key;
             requestedAt=now;
-            state(State.SHORTCUT,"正在发送"+key.label+"键…");
+            state(State.SHORTCUT,draining?"已收到，收音结束后粘贴":"正在发送"+key.label+"键…");
             wake.notifyAll();
+            return true;
+        }
+    }
+    void cancelPending() {
+        synchronized(wake) {
+            if(pending!=null){
+                pending=null;previous=null;
+                state(finishing?State.DRAINING:State.READY,"已取消待发送的按键");
+            }
         }
     }
     private String sendShortcut(Shortcut key) throws IOException {
         // Do not replay a tap after a delayed heartbeat or a missing acknowledgement.
-        if(SystemClock.elapsedRealtime()-requestedAt>1000)return "连接延迟，按键未发送";
+        if(stopped || SystemClock.elapsedRealtime()-requestedAt>TAP_TTL_MS)return "等待超时，按键未发送";
         write(key.op);
         switch(reply()) {
             case 'K': return key==Shortcut.PASTE?"已发送 Ctrl + V":"已发送回车键";
             case 'L': return "请在电脑接收端勾选「允许粘贴和回车」";
             case 'W': return "请先在电脑上点一下目标输入框";
+            case 'C': return "电脑剪贴板暂不可用，未发送粘贴";
+            case 'M': return "电脑焦点已切换，已取消粘贴";
             case 'U': return "请松开电脑按键，稍后再试";
             case 'F': return "按键发送失败，请检查电脑窗口";
             default: throw new IOException("shortcut");
@@ -96,7 +116,8 @@ final class Link extends Thread {
     }
     void checkDeadline() {
         if(stopped || phase==State.OFF) return;
-        long timeout=phase==State.CONNECTING?20000:phase==State.PIN?58000:phase==State.READY?10500:4600;
+        long timeout=phase==State.CONNECTING?20000:phase==State.PIN?58000:phase==State.READY?10500:
+                phase==State.SHORTCUT?2600:4600;
         if(SystemClock.elapsedRealtime()-lastProgress>timeout) {
             timedOut=phase==State.SHORTCUT?"未收到确认，请先检查电脑上的结果":
                     phase==State.PIN?"连接码已超时，请重新连接":"蓝牙超时，请靠近电脑后重连";
@@ -148,7 +169,10 @@ final class Link extends Thread {
                 }
                 if(!begin) {write('P');require('P');continue;}
                 String note=record();
-                if(!stopped) state(State.READY,note);
+                synchronized(wake){
+                    finishing=false;
+                    if(!stopped && pending==null)state(State.READY,note);
+                }
             }
         } catch(InterruptedException ex) {Thread.currentThread().interrupt();}
         catch(SecurityException ex) {reason="请允许附近设备和麦克风权限";}
@@ -171,7 +195,7 @@ final class Link extends Thread {
         int size=AudioRecord.getMinBufferSize(RATE,channel,format);
         if(size<=0)throw new IllegalStateException();
         AudioRecord recorder=new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                RATE,channel,format,Math.max(size*2,FRAME*12));
+                RATE,channel,format,Math.max(size*2,FRAME*40));
         boolean started=false,limit=false;
         try {
             if(recorder.getState()!=AudioRecord.STATE_INITIALIZED)throw new IllegalStateException();
@@ -203,7 +227,7 @@ final class Link extends Thread {
                 }
                 level=Math.min(1f,(float)Math.sqrt(peak/14000f));
                 out.write(packet); progress();
-                if(++frames>=MAX_FRAMES || SystemClock.elapsedRealtime()-liveStart>=120000){
+                if(++frames>=MAX_FRAMES || SystemClock.elapsedRealtime()-liveStart>=LIMIT_MS){
                     limit=true;held=false;break;
                 }
             }
@@ -212,8 +236,11 @@ final class Link extends Thread {
             try {if(started) recorder.stop();}finally{recorder.release();}
         }
         if(stopped)return "";
-        state(State.DRAINING,"已松开，正在结束收音");
+        synchronized(wake){
+            finishing=true;
+            if(phase!=State.DRAINING && pending==null)state(State.DRAINING,"正在结束收音，现在可以点粘贴");
+        }
         write('E');require('D');
-        return limit?"单次已满 2 分钟，松手后可继续":"已结束，再按住可继续";
+        return limit?"已满 5 分钟，松手后可继续":"已结束，再按住可继续";
     }
 }

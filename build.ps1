@@ -22,7 +22,7 @@ if (-not $AndroidOnly) {
     Invoke-QingMicTool $csc ($compile + @('/out:build\IconGen.exe','tools\IconGen.cs'))
     Invoke-QingMicTool "$work\IconGen.exe" @("$work\QingMic.ico")
     Invoke-QingMicTool $csc ($compile + @('/target:winexe','/win32icon:build\QingMic.ico','/out:out\QingMic.exe','windows\*.cs'))
-    Invoke-QingMicTool $csc ($compile + @('/out:build\ProtocolCheck.exe','windows\Protocol.cs','windows\Audio.cs','tests\ProtocolCheck.cs'))
+    Invoke-QingMicTool $csc ($compile + @('/out:build\ProtocolCheck.exe','windows\Protocol.cs','windows\Audio.cs','windows\PasteGuard.cs','tests\ProtocolCheck.cs'))
     Invoke-QingMicTool "$work\ProtocolCheck.exe" @()
     Invoke-QingMicTool $csc ($compile + @('/out:build\RadioCheck.exe','windows\Bluetooth.cs','windows\Protocol.cs','tests\RadioCheck.cs'))
     Invoke-QingMicTool $csc ($compile + @('/out:build\Tone.exe','windows\Audio.cs','windows\Protocol.cs','tests\Tone.cs'))
